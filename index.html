@@ -171,6 +171,14 @@ label.lbl { display: block; font-weight: 500; margin-bottom: 6px; }
 .player { display: grid; justify-items: center; gap: 4px; width: 92px; text-align: center; animation: pop .35s ease-out; }
 .player .av { width: 76px; height: 76px; }
 .player span { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; line-height: 1.2; }
+.player { position: relative; }
+.player .kick { position: absolute; top: -6px; left: 4px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--ink); background: var(--danger); color: var(--on-color); font-weight: 700; font-size: 16px; line-height: 1; display: grid; place-items: center; padding: 0; }
+.manage { margin-bottom: 18px; display: grid; gap: 12px; }
+.manage h3 { font-size: 20px; }
+.manage-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.manage-row { display: flex; align-items: center; gap: 10px; background: var(--ink); border: 2px solid var(--line); border-radius: 16px; padding: 8px 10px; min-width: 0; }
+.manage-row .av { width: 42px; height: 42px; flex: none; }
+.manage-row span { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
 @keyframes pop { from { transform: scale(.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 
 .qtitle { font-size: clamp(30px, 5vw, 56px); font-weight: 700; text-align: center; margin: 6px auto 22px; max-width: 22ch; overflow-wrap: anywhere; }
@@ -366,7 +374,12 @@ label.lbl { display: block; font-weight: 500; margin-bottom: 6px; }
       <span class="pill" id="h-title"></span>
       <span class="pill">קוד: <b id="h-code"></b></span>
       <span class="pill" id="h-count"></span>
+      <div class="actions">
+        <button class="btn small ghost" id="h-manage-btn" type="button" aria-expanded="false" aria-controls="h-manage">ניהול שחקנים</button>
+        <button class="btn small danger" id="h-close-btn" type="button">סגירת המשחק</button>
+      </div>
     </div>
+    <div class="panel manage" id="h-manage" hidden></div>
     <div id="h-body"></div>
     <div class="stage-foot">
       <span class="answered" id="h-status"></span>
@@ -560,7 +573,7 @@ function openGame(code, role) {
     if (hostVal && typeof hostVal === "object") list.push({ peer: "host-" + String(hostVal.uid || ""), kind: "viewer", sameTab: role === "host" && hostVal.uid === uid, presence: Object.assign({}, hostVal, { role: "host" }) });
     Object.keys(playersVal || {}).forEach(pid => {
       const v = playersVal[pid];
-      if (v && typeof v === "object") list.push({ peer: "p-" + pid, kind: "viewer", sameTab: role === "player" && pid === uid, presence: Object.assign({}, v, { role: "player" }) });
+      if (v && typeof v === "object") list.push({ peer: "p-" + pid, pid, kind: "viewer", sameTab: role === "player" && pid === uid, presence: Object.assign({}, v, { role: "player" }) });
     });
     snapshot = list;
     cbs.forEach(f => { try { f({ peers: list }); } catch (e) {} });
@@ -586,9 +599,9 @@ function openGame(code, role) {
       const p = Object.assign({}, patch, { at: Date.now() }); if (role === "host") p.uid = uid;
       return me.update(p);
     },
-    leave: async () => {
+    leave: async (keepNode) => {
       gref.child("host").off("value", offH); gref.child("players").off("value", offP); connRef.off("value", offC); cbs = [];
-      try { await me.onDisconnect().cancel(); await me.remove(); } catch (e) {}
+      try { await me.onDisconnect().cancel(); if (!keepNode) await me.remove(); } catch (e) {}
     }
   };
 }
@@ -726,7 +739,8 @@ async function hostStart(act) {
   const code = await claimCode();
   if (!code) { alertBox("לא הצלחנו לפתוח משחק. בדקו את החיבור לאינטרנט ונסו שוב."); return; }
   const R = openGame(code, "host");
-  H = { act, code, R, phase: "lobby", idx: -1, rid: "", left: 0, tick: null, sum: [], frozen: null, key: "" };
+  H = { act, code, R, phase: "lobby", idx: -1, rid: "", left: 0, tick: null, sum: [], frozen: null, key: "", kicked: {}, manageKey: "" };
+  resetHostControls();
   $("#h-title").textContent = act.title;
   $("#h-code").textContent = code;
   R.onPeers(() => renderHost());
@@ -737,16 +751,54 @@ async function hostStart(act) {
 }
 function hostPlayers() {
   if (!H) return [];
-  return H.R.peers().filter(p => !p.sameTab && p.kind === "viewer" && p.presence && p.presence.role === "player")
-    .map(p => ({ peer: p.peer, name: clip(p.presence.name, 16) || "שחקן", av: cleanAv(p.presence.av), ans: p.presence.ans }));
+  return H.R.peers().filter(p => !p.sameTab && p.kind === "viewer" && p.presence && p.presence.role === "player" && !H.kicked[p.pid])
+    .map(p => ({ peer: p.peer, pid: p.pid, name: clip(p.presence.name, 16) || "שחקן", av: cleanAv(p.presence.av), ans: p.presence.ans }));
 }
 function pushHost() {
   const q = H.act.qs[H.idx] || null;
   const res = H.frozen ? { a: H.frozen.a.length, b: H.frozen.b.length } : null;
   const p = { role: "host", code: H.code, title: H.act.title, phase: H.phase, idx: H.idx, total: H.act.qs.length, rid: H.rid, dur: H.act.dur, left: H.left,
-    q: q ? q.q : null, a: q ? q.a : null, b: q ? q.b : null, res, sum: H.phase === "end" ? H.sum : null };
-  H.R.presence(p).catch(() => {});
+    q: q ? q.q : null, a: q ? q.a : null, b: q ? q.b : null, res, sum: H.phase === "end" ? H.sum : null,
+    kicked: Object.keys(H.kicked).length ? H.kicked : null };
+  return H.R.presence(p).catch(() => {});
 }
+function kickPlayer(pid) {
+  if (!H || !pid) return;
+  H.kicked[pid] = true;
+  pushHost();
+  toast("השחקן הוצא מהמשחק");
+  renderHost();
+}
+function resetHostControls() {
+  const btn = $("#h-close-btn"); btn.textContent = "סגירת המשחק"; btn.dataset.armed = "";
+  $("#h-manage").hidden = true; $("#h-manage-btn").setAttribute("aria-expanded", "false");
+}
+function renderManage(players) {
+  const box = $("#h-manage");
+  if (!H || box.hidden) return;
+  const key = players.map(p => p.pid + ":" + p.name).join("|");
+  if (key === H.manageKey && box.firstChild) return;
+  H.manageKey = key;
+  clear(box).append(h("h3", null, "שחקנים במשחק"));
+  if (!players.length) { box.append(h("p", { class: "note" }, "עוד אין שחקנים.")); return; }
+  box.append(h("div", { class: "manage-list" }, players.map(p =>
+    h("div", { class: "manage-row" }, avatarEl(p.av), h("span", null, p.name),
+      h("button", { class: "btn small danger", type: "button", onclick: () => kickPlayer(p.pid) }, "הוצאה")))));
+}
+$("#h-manage-btn").addEventListener("click", () => {
+  const box = $("#h-manage"); box.hidden = !box.hidden;
+  $("#h-manage-btn").setAttribute("aria-expanded", String(!box.hidden));
+  if (H) { H.manageKey = ""; renderManage(hostPlayers()); }
+});
+$("#h-close-btn").addEventListener("click", () => {
+  const btn = $("#h-close-btn");
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = "1"; btn.textContent = "בטוח? לסגור לכולם";
+    setTimeout(() => { if (btn.dataset.armed) { btn.dataset.armed = ""; btn.textContent = "סגירת המשחק"; } }, 4000);
+    return;
+  }
+  leaveHost();
+});
 function startRound() {
   H.idx++; H.rid = H.code + "-" + H.idx + "-" + (Date.now() % 1e6); H.left = H.act.dur; H.phase = "question"; H.frozen = null;
   pushHost(); renderHost(true);
@@ -767,10 +819,14 @@ function endRound() {
   pushHost(); renderHost(true);
 }
 function finishGame() { clearInterval(H.tick); H.phase = "end"; pushHost(); renderHost(true); }
+// Closing marks the game "closed" so every phone shows it ended, then this screen stops listening.
 async function leaveHost() {
   if (!H) return; clearInterval(H.tick);
-  try { await H.R.leave(); } catch (e) {}
-  H = null; show("v-home");
+  const R = H.R;
+  H.phase = "closed";
+  const sent = pushHost();
+  H = null; resetHostControls(); show("v-home"); toast("המשחק נסגר");
+  try { await sent; await R.leave(true); } catch (e) {}
 }
 function timerEl(left, dur) {
   const C = 2 * Math.PI * 44;
@@ -785,6 +841,7 @@ function renderHost(force) {
   if (!H) return;
   const players = hostPlayers();
   $("#h-count").textContent = players.length + " משתתפים";
+  renderManage(players);
   const key = H.phase + "|" + H.idx;
   const body = $("#h-body"), acts = $("#h-actions"), status = $("#h-status");
 
@@ -803,9 +860,7 @@ function renderHost(force) {
       }
       body.append(h("div", { class: "lobby" }, box,
         h("div", null, h("h2", { style: "font-size:28px;margin-bottom:14px" }, "מי כבר פה?"), h("div", { class: "players", id: "h-players" }))));
-      acts.append(
-        h("button", { class: "btn ghost", type: "button", onclick: leaveHost }, "סגירת המשחק"),
-        h("button", { class: "btn big", type: "button", onclick: startRound }, "מתחילים!"));
+      acts.append(h("button", { class: "btn big", type: "button", onclick: startRound }, "מתחילים!"));
     }
     const grid = $("#h-players");
     if (grid) {
@@ -873,8 +928,9 @@ function renderHost(force) {
   H.key = key;
 }
 function playerChip(p) {
-  const d = h("div", { class: "player", "data-peer": p.peer }, avatarEl(p.av), h("span", null, p.name));
-  return d;
+  return h("div", { class: "player", "data-peer": p.peer },
+    h("button", { class: "kick", type: "button", "aria-label": "הוצאת " + p.name + " מהמשחק", title: "הוצאה מהמשחק", onclick: () => kickPlayer(p.pid) }, "×"),
+    avatarEl(p.av), h("span", null, p.name));
 }
 function sumRow(q, s) {
   const a = s ? s[0] : 0, b = s ? s[1] : 0, tot = a + b;
@@ -973,9 +1029,23 @@ function answer(c) {
   if (navigator.vibrate) try { navigator.vibrate(30); } catch (e) {}
   renderPlayer(true);
 }
+function endPlayer(type) {
+  const R = P.R, wasEnd = P.lastPhase === "end";
+  P.done = type;
+  R.leave().catch(() => {});
+  if (type === "closed" && wasEnd) return; // keep the final summary on screen
+  clear($("#p-body")).append(h("div", { class: "center" },
+    avatarEl(prof.av, "wait-av"),
+    h("p", { class: "verdict" }, type === "kicked" ? "המנחה הוציא אותך מהמשחק" : "המנחה סגר את המשחק"),
+    h("p", { class: "note" }, type === "kicked" ? "אפשר לחזור לדף הבית ולהצטרף למשחק אחר." : "תודה ששיחקת!"),
+    h("button", { class: "btn", type: "button", onclick: () => { P = null; show("v-home"); } }, "חזרה לדף הבית")));
+}
 function renderPlayer(force) {
-  if (!P) return;
+  if (!P || P.done) return;
   const hp = findHost();
+  if (hp && hp.kicked && uid && hp.kicked[uid]) { endPlayer("kicked"); return; }
+  if (hp && hp.phase === "closed") { endPlayer("closed"); return; }
+  if (hp) P.lastPhase = String(hp.phase);
   const body = $("#p-body");
   if (!hp) {
     const late = Date.now() - P.since > 6000;
@@ -1049,7 +1119,7 @@ function renderPlayer(force) {
       h("p", { class: "verdict" }, "המשחק נגמר!"),
       counted ? h("div", { class: "big-stat" }, agree + "/" + counted) : null,
       counted ? h("p", { class: "note" }, "מספר הפעמים שבחרת כמו הרוב") : h("p", { class: "note" }, "תודה ששיחקת!"),
-      h("button", { class: "btn", type: "button", onclick: leavePlayer }, "חזרה לדף הבית")));
+      h("button", { class: "btn", type: "button", onclick: () => { if (P && P.done) { P = null; show("v-home"); } else leavePlayer(); } }, "חזרה לדף הבית")));
   }
 }
 function countPlayers() { return P ? P.R.peers().filter(p => p.presence && p.presence.role === "player").length : 0; }
@@ -1138,7 +1208,9 @@ document.addEventListener("keydown", firstTouch, true);
 syncMusicBtn();
 
 /* ---------- navigation ---------- */
-$("#go-home").addEventListener("click", () => { if (H || P) { toast("יש משחק פעיל. סיימו אותו כדי לצאת."); return; } show("v-home"); });
+$("#go-home").addEventListener("click", () => {
+  if (P && P.done) { P = null; show("v-home"); return; }
+  if (H || P) { toast("יש משחק פעיל. סיימו אותו כדי לצאת."); return; } show("v-home"); });
 $("#btn-new").addEventListener("click", () => openEditor(null));
 $("#btn-join").addEventListener("click", () => openJoin(""));
 function route() {
