@@ -1221,18 +1221,26 @@ const Music = (() => {
         const d = noise.getChannelData(0); for (let k = 0; k < d.length; k++) d[k] = Math.random() * 2 - 1;
       }
       ctx.resume();
-      if (!playing) { nextT = ctx.currentTime + 0.06; timer = setInterval(schedule, 25); playing = true; }
+      if (!playing) {
+        clearInterval(timer);
+        master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setValueAtTime(0.55, ctx.currentTime);
+        nextT = ctx.currentTime + 0.06; timer = setInterval(schedule, 25); playing = true;
+      }
       return true;
     } catch (e) { return false; }
   }
-  function stop() { clearInterval(timer); playing = false; try { ctx && ctx.suspend(); } catch (e) {} }
+  function stop() {
+    clearInterval(timer); timer = null; playing = false;
+    try { if (ctx) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setValueAtTime(0, ctx.currentTime); ctx.suspend(); } } catch (e) {}
+  }
   return { start, stop, get playing() { return playing; } };
 })();
 let musicWanted = store("menapis-music") !== false;
 function syncMusicBtn() {
   const b = $("#music-btn");
   b.setAttribute("aria-pressed", String(Music.playing));
-  $("#music-label").textContent = Music.playing ? "מוזיקה פועלת" : "הפעלת מוזיקה";
+  $("#music-label").textContent = Music.playing ? "מוזיקה: פועלת · לכיבוי" : "מוזיקה: כבויה · להפעלה";
+  b.setAttribute("aria-label", Music.playing ? "המוזיקה פועלת. לחיצה מכבה אותה" : "המוזיקה כבויה. לחיצה מפעילה אותה");
 }
 $("#music-btn").addEventListener("click", (e) => {
   e.stopPropagation();
@@ -1240,12 +1248,28 @@ $("#music-btn").addEventListener("click", (e) => {
   else { Music.start(); musicWanted = true; }
   store("menapis-music", musicWanted); syncMusicBtn();
 });
+// Only the tab you are looking at plays music.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { if (Music.playing) Music.stop(); }
+  else if (musicWanted && musicUnlocked && !Music.playing) Music.start();
+  syncMusicBtn();
+});
+// Turning music off (or on) in one tab of this site applies to its other open tabs in the same browser.
+window.addEventListener("storage", (e) => {
+  if (e.key !== "menapis-music") return;
+  musicWanted = store("menapis-music") !== false;
+  if (!musicWanted && Music.playing) Music.stop();
+  else if (musicWanted && musicUnlocked && !document.hidden && !Music.playing) Music.start();
+  syncMusicBtn();
+});
 // Browsers only allow sound after the first tap, so start the music then.
+let musicUnlocked = false;
 function firstTouch(e) {
+  musicUnlocked = true;
   if (e && e.target && e.target.closest && e.target.closest("#music-btn")) return;
   document.removeEventListener("pointerdown", firstTouch, true);
   document.removeEventListener("keydown", firstTouch, true);
-  if (musicWanted && !Music.playing) { Music.start(); syncMusicBtn(); }
+  if (musicWanted && !Music.playing && !document.hidden) { Music.start(); syncMusicBtn(); }
 }
 document.addEventListener("pointerdown", firstTouch, true);
 document.addEventListener("keydown", firstTouch, true);
