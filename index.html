@@ -819,6 +819,7 @@ async function hostStart(act) {
   keepAwake();
   show("v-host");
   renderHost(true);
+  updateMusicPlace();
 }
 function hostPlayers() {
   if (!H) return [];
@@ -897,6 +898,7 @@ async function leaveHost() {
   H.phase = "closed";
   const sent = pushHost();
   H = null; resetHostControls(); show("v-home"); toast("המשחק נסגר");
+  updateMusicPlace();
   try { await sent; await R.leave(true); } catch (e) {}
 }
 function timerEl(left, dur) {
@@ -1197,16 +1199,32 @@ function countPlayers() { return P ? P.R.peers().filter(p => p.presence && p.pre
 
 /* ---------- default game tune (generated live with Web Audio, no files) ---------- */
 const Synth = (() => {
-  const BPM = 126, E = 60 / BPM / 2; // one eighth note
   const R = -1;
-  const MEL = [
+  // Every tune is a grid of eighth notes: a lead note is [midi, length in eighths] at the step it starts, 0 elsewhere.
+  const GAME_MEL = [
     72, 76, 79, 76, 72, 76, 79, 81,   79, 74, 71, 74, 79, 83, 81, 79,
     76, 72, 69, 72, 76, 79, 77, 76,   77, 74, 72, 69, 72, 74, 76, R,
     84, 79, 76, 79, 84, 83, 81, 79,   81, 79, 74, 79, 83, 81, 79, 77,
     76, 77, 79, 81, 79, 77, 76, 74,   72, 74, 76, 77, 79, R, 79, R
   ];
-  const ROOTS = [48, 43, 45, 41, 48, 43, 45, 43];
-  const BASS = [0, R, 12, R, 0, 0, 12, R];
+  const GAME_ROOTS = [48, 43, 45, 41, 48, 43, 45, 43];
+  // Ma'oz Tzur, the traditional Ashkenazi melody (public domain), 20 bars in D major.
+  const MAOZ_NOTES = [
+    [74,2],[69,2],[74,2],[79,2],  [78,2],[76,2],[74,4],          [81,2],[83,2],[76,2],[78,1],[79,1],  [78,2],[76,2],[74,4],
+    [74,2],[69,2],[74,2],[79,2],  [78,2],[76,2],[74,4],          [81,2],[83,2],[76,2],[78,1],[79,1],  [78,2],[76,2],[74,4],
+    [81,3],[81,1],[83,2],[85,2],  [86,4],[81,4],                 [86,2],[85,2],[83,2],[81,2],         [81,1],[79,1],[78,1],[79,1],[76,4],
+    [78,3],[79,1],[81,4],         [76,3],[78,1],[79,3],[79,1],   [78,2],[73,2],[74,2],[79,2],         [78,2],[79,2],[81,4],
+    [78,3],[79,1],[81,4],         [76,3],[78,1],[79,3],[79,1],   [78,2],[73,2],[74,2],[79,2],         [78,2],[76,2],[74,4],
+    [0,8]
+  ];
+  const D = 50, A = 45, G = 43;
+  const MAOZ_ROOTS = [D,G, A,D, D,A, A,D,  D,G, A,D, D,A, A,D,  A,A, D,A, D,A, A,A,  D,D, A,A, D,A, D,D,  D,D, A,A, D,A, A,D,  D,D];
+  function grid(notes) { const s = []; notes.forEach(([m, len]) => { s.push(m ? [m, len] : 0); for (let k = 1; k < len; k++) s.push(0); }); return s; }
+  const TUNES = {
+    game: { bpm: 126, steps: GAME_MEL.map(m => m > 0 ? [m, 1] : 0), root: st => GAME_ROOTS[Math.floor(st / 8) % 8], bass: [0, R, 12, R, 0, 0, 12, R], hats: true },
+    maoz: { bpm: 112, steps: grid(MAOZ_NOTES), root: st => MAOZ_ROOTS[Math.floor(st / 4) % MAOZ_ROOTS.length], bass: [0, R, 12, R, 0, R, 12, R], hats: false }
+  };
+  let tune = TUNES.game, E = 60 / tune.bpm / 2;
   let ctx = null, master = null, noise = null, timer = null, step = 0, nextT = 0, playing = false, level = 0.55;
   const hz = m => 440 * Math.pow(2, (m - 69) / 12);
   function tone(type, m, t, dur, vol) {
@@ -1231,10 +1249,10 @@ const Synth = (() => {
   }
   function schedule() {
     while (nextT < ctx.currentTime + 0.15) {
-      const i = step % 8, bar = Math.floor(step / 8) % 8, m = MEL[step % 64];
-      if (m > 0) tone("square", m, nextT, E * 0.85, 0.045);
-      if (BASS[i] >= 0) tone("triangle", ROOTS[bar] + BASS[i], nextT, E * 0.9, 0.16);
-      if (i % 2 === 1) hat(nextT);
+      const pos = step % tune.steps.length, i = pos % 8, n = tune.steps[pos];
+      if (n) tone("square", n[0], nextT, E * n[1] * 0.9, 0.045);
+      if (tune.bass[i] >= 0) tone("triangle", tune.root(pos) + tune.bass[i], nextT, E * 0.9, 0.16);
+      if (tune.hats && i % 2 === 1) hat(nextT);
       if (i === 0 || i === 4) kick(nextT);
       step++; nextT += E;
     }
@@ -1261,7 +1279,12 @@ const Synth = (() => {
     try { if (ctx) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setValueAtTime(0, ctx.currentTime); ctx.suspend(); } } catch (e) {}
   }
   function setLevel(v) { level = v; try { if (ctx && playing) master.gain.setValueAtTime(v, ctx.currentTime); } catch (e) {} }
-  return { start, stop, setLevel, get playing() { return playing; } };
+  function setTune(name) {
+    const t = TUNES[name] || TUNES.game;
+    if (t === tune) return;
+    tune = t; E = 60 / tune.bpm / 2; step = 0;
+  }
+  return { start, stop, setLevel, setTune, get playing() { return playing; } };
 })();
 /* ---------- background music: the game tune or your own songs ---------- */
 // Uploaded songs are kept in this browser only (IndexedDB), never sent anywhere.
@@ -1323,7 +1346,14 @@ const Songs = (() => {
 })();
 
 let songs = [];
-let musicSrc = store("menapis-music-src") === "songs" ? "songs" : "default";
+let musicSrc = ["songs", "maoz"].includes(store("menapis-music-src")) ? store("menapis-music-src") : "default";
+// Music belongs to the big screen only: it plays while this device is running a game, never on players' phones.
+const musicHere = () => !!H;
+function updateMusicPlace() {
+  $(".music-wrap").hidden = !musicHere();
+  if (!musicHere()) { setPanel(false); if (Music.playing) Music.stop(); }
+  else if (musicWanted && musicUnlocked && !document.hidden && !Music.playing) Music.start();
+}
 let musicVol = (() => { const v = store("menapis-music-vol"); return typeof v === "number" && v >= 0 && v <= 100 ? v : 60; })();
 let musicWanted = store("menapis-music") !== false;
 let musicUnlocked = false;
@@ -1334,11 +1364,13 @@ const Music = {
   playing: false,
   start() {
     this.silence();
+    if (!musicHere()) { syncMusicBtn(); return; }
     const vol = musicVol / 100;
     if (musicSrc === "songs" && songs.length) {
       this.playing = true;
       Songs.play(songs, vol).catch(() => { this.playing = false; syncMusicBtn(); });
     } else {
+      Synth.setTune(musicSrc === "maoz" ? "maoz" : "game");
       Synth.setLevel(0.9 * vol);
       this.playing = Synth.start() !== false;
     }
@@ -1402,11 +1434,12 @@ function renderSongPanel() {
   };
   list.append(
     opt("default", "מנגינת המשחק"),
+    opt("maoz", "מעוז צור (חנוכה)"),
     opt("songs", songs.length ? "השירים שלי, ברצף (" + songs.length + ")" : "השירים שלי (עוד לא הועלו)", !songs.length));
   if (songs.length) list.append(h("ul", { class: "songs" }, songs.map(s =>
     h("li", null, h("span", null, s.name), h("button", { class: "link-btn", type: "button", onclick: () => removeSong(s.id) }, "הסרה")))));
   $("#now-playing").textContent = Music.playing
-    ? "מתנגן עכשיו: " + (musicSrc === "songs" && Songs.current() ? Songs.current() : "מנגינת המשחק")
+    ? "מתנגן עכשיו: " + (musicSrc === "songs" && Songs.current() ? Songs.current() : musicSrc === "maoz" ? "מעוז צור" : "מנגינת המשחק")
     : "המוזיקה כבויה";
 }
 Songs.onChange(() => { if (!musicPanel.hidden) renderSongPanel(); });
@@ -1452,11 +1485,12 @@ function firstTouch(e) {
   if (e && e.target && e.target.closest && e.target.closest(".music-wrap")) return;
   document.removeEventListener("pointerdown", firstTouch, true);
   document.removeEventListener("keydown", firstTouch, true);
-  if (musicWanted && !Music.playing && !document.hidden) Music.start();
+  if (musicWanted && !Music.playing && !document.hidden && musicHere()) Music.start();
 }
 document.addEventListener("pointerdown", firstTouch, true);
 document.addEventListener("keydown", firstTouch, true);
 syncMusicBtn();
+updateMusicPlace();
 
 /* ---------- navigation ---------- */
 $("#go-home").addEventListener("click", () => {
