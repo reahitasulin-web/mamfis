@@ -122,6 +122,14 @@ label.lbl { display: block; font-weight: 500; margin-bottom: 6px; }
 .field { width: 100%; background: var(--ink); border: 2px solid var(--line); border-radius: 14px; padding: 12px 14px; font-size: 18px; }
 .field:focus { border-color: var(--sun); outline: none; }
 .grid2 { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+.vis { margin: 14px 0 0; display: grid; gap: 10px; }
+.vis legend { font-weight: 500; padding: 0 6px; }
+.vis-opt { display: flex; align-items: flex-start; gap: 12px; background: var(--ink); border: 2px solid var(--line); border-radius: 14px; padding: 12px 14px; cursor: pointer; }
+.vis-opt:has(input:checked) { border-color: var(--sun); }
+.vis-opt input { accent-color: var(--sun); width: 20px; height: 20px; margin-top: 3px; flex: none; }
+.vis-opt span { color: var(--mute); min-width: 0; }
+.vis-opt b { color: var(--text); display: block; font-family: var(--display); font-size: 18px; }
+.chip.private { background: rgba(51,209,198,.18); color: var(--b); }
 .qlist { display: flex; flex-direction: column; gap: 14px; margin: 18px 0; }
 .qcard { background: var(--deep); border: 2px solid var(--line); border-radius: var(--r); padding: 16px; display: grid; gap: 10px; }
 .qcard-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -319,6 +327,17 @@ label.lbl { display: block; font-weight: 500; margin-bottom: 6px; }
         </select>
       </div>
     </div>
+    <fieldset class="panel vis">
+      <legend>מי יכול לראות את הפעילות?</legend>
+      <label class="vis-opt" for="vis-public">
+        <input type="radio" name="vis" id="vis-public" value="public" checked>
+        <span><b>ציבורית</b> כל מי שנכנס לאתר רואה אותה ויכול להפעיל אותה.</span>
+      </label>
+      <label class="vis-opt" for="vis-private">
+        <input type="radio" name="vis" id="vis-private" value="private">
+        <span><b>פרטית</b> רק מי שיצר אותה רואה אותה, מהמכשיר והדפדפן שבהם היא נוצרה.</span>
+      </label>
+    </fieldset>
     <div class="qlist" id="qlist"></div>
     <div class="actions">
       <button class="btn ghost" id="add-q" type="button">+ הוספת שאלה</button>
@@ -541,14 +560,26 @@ function cleanAct(d, id) {
 
 /* ---------- Firebase connection ---------- */
 let fdb = null, uid = null;
-let remote = [], local = (store("menapis-local") || []).map(a => cleanAct(a, a.id));
+let remote = [], privateActs = [], local = (store("menapis-local") || []).map(a => cleanAct(a, a.id));
+let privateWatched = false;
+// Private activities live under private/<this device's id>; the database rules let only that id read them.
+function watchPrivate() {
+  if (!fdb || !uid || privateWatched) return;
+  privateWatched = true;
+  fdb.ref("private/" + uid).on("value", s => {
+    const arr = [];
+    s.forEach(c => { arr.push(cleanAct(c.val() || {}, c.key)); });
+    privateActs = arr.filter(a => a.qs.length).sort((a, b) => b.at - a.at);
+    renderLib();
+  }, () => {});
+}
 let dbState = "loading";
 
 const authReady = new Promise(res => {
   try {
     firebase.initializeApp(FIREBASE);
     fdb = firebase.database();
-    firebase.auth().onAuthStateChanged(u => { if (u) { uid = u.uid; res(true); renderLib(); } });
+    firebase.auth().onAuthStateChanged(u => { if (u) { uid = u.uid; res(true); watchPrivate(); renderLib(); } });
     firebase.auth().signInAnonymously().catch(() => res(false));
   } catch (e) { res(false); }
   setTimeout(() => res(false), 12000);
@@ -619,24 +650,26 @@ async function claimCode() {
 
 /* ---------- library ---------- */
 function allActs() {
-  return [...remote.map(a => ({ ...a, where: "shared" })), ...local.map(a => ({ ...a, where: "local" })), { ...SAMPLE, where: "sample" }];
+  return [...privateActs.map(a => ({ ...a, where: "private" })), ...remote.map(a => ({ ...a, where: "shared" })), ...local.map(a => ({ ...a, where: "local" })), { ...SAMPLE, where: "sample" }];
 }
 function renderLib() {
   const lib = clear($("#lib"));
   const note = $("#lib-note");
   if (dbState === "off") note.textContent = "אין חיבור לשרת, אז פעילויות חדשות נשמרות רק במכשיר הזה.";
   else if (dbState === "slow") note.textContent = "לא הצלחנו לטעון עדיין את הפעילויות המשותפות. בדקו את החיבור לאינטרנט.";
-  else note.textContent = "פעילויות שנשמרות כאן משותפות לכל מי שנכנס לאתר. עריכה ומחיקה אפשריות רק מהמכשיר שיצר את הפעילות.";
+  else note.textContent = "פעילות ציבורית מופיעה לכל מי שנכנס לאתר, ופעילות פרטית רק למי שיצר אותה. עריכה ומחיקה אפשריות רק מהמכשיר שיצר את הפעילות.";
   const acts = allActs();
-  if (!remote.length && !local.length) {
+  if (!remote.length && !local.length && !privateActs.length) {
     lib.append(h("div", { class: "empty" }, dbState === "loading" ? "טוענים פעילויות…" : "עוד אין פעילויות שנשמרו. אפשר להתחיל עם הדוגמה, או ללחוץ על ״יצירת פעילות״ ולבנות סט משלכם."));
   }
   acts.forEach(a => {
-    const mine = a.where === "local" || (a.where === "shared" && uid && a.by === uid);
+    const mine = a.where === "local" || a.where === "private" || (a.where === "shared" && uid && a.by === uid);
     const chips = h("div", { class: "chips" },
       h("span", { class: "chip" }, a.qs.length + " שאלות"),
       h("span", { class: "chip" }, a.dur + " שניות לשאלה"),
       a.where === "sample" ? h("span", { class: "chip sample" }, "דוגמה") : null,
+      a.where === "private" ? h("span", { class: "chip private" }, "פרטית") : null,
+      a.where === "shared" && mine ? h("span", { class: "chip" }, "ציבורית") : null,
       mine ? h("span", { class: "chip mine" }, a.where === "local" ? "שלי · במכשיר הזה" : "שלי") : null);
     const first = a.qs[0];
     const row = h("div", { class: "row" },
@@ -659,7 +692,7 @@ function renderLib() {
 }
 async function deleteAct(a) {
   if (a.where === "local") { local = local.filter(x => x.id !== a.id); store("menapis-local", local); renderLib(); toast("הפעילות נמחקה"); return; }
-  try { await fdb.ref("activities/" + a.id).remove(); toast("הפעילות נמחקה"); } catch (e) { toast("לא הצלחנו למחוק. נסו שוב."); }
+  try { await fdb.ref((a.where === "private" ? "private/" + uid : "activities") + "/" + a.id).remove(); toast("הפעילות נמחקה"); } catch (e) { toast("לא הצלחנו למחוק. נסו שוב."); }
 }
 
 /* ---------- editor ---------- */
@@ -670,6 +703,8 @@ function openEditor(a) {
   $("#edit-title").textContent = a ? "עריכת פעילות" : "פעילות חדשה";
   $("#act-title").value = draft.title;
   $("#act-dur").value = String(draft.dur);
+  draft.vis = a && a.where === "private" ? "private" : "public";
+  $("#vis-" + draft.vis).checked = true;
   $("#edit-err").textContent = "";
   renderQs();
   show("v-edit");
@@ -698,6 +733,7 @@ $("#add-q").addEventListener("click", () => {
 });
 $("#act-title").addEventListener("input", e => draft.title = e.target.value);
 $("#act-dur").addEventListener("change", e => draft.dur = +e.target.value);
+document.querySelectorAll('input[name="vis"]').forEach(r => r.addEventListener("change", () => { if (r.checked) draft.vis = r.value; }));
 $("#cancel-edit").addEventListener("click", () => show("v-home"));
 $("#save-act").addEventListener("click", async () => {
   const err = $("#edit-err");
@@ -714,9 +750,17 @@ $("#save-act").addEventListener("click", async () => {
   const body = { title, dur: draft.dur, qs: full, by: uid, at: Date.now() };
   try {
     if (fdb && uid && draft.where !== "local") {
-      if (draft.id && draft.where === "shared") await fdb.ref("activities/" + draft.id).set(body);
-      else await fdb.ref("activities").push(body);
-      toast("נשמר! הפעילות זמינה לכולם");
+      const wantPrivate = draft.vis === "private";
+      const base = wantPrivate ? "private/" + uid : "activities";
+      const wasOnline = draft.id && (draft.where === "shared" || draft.where === "private");
+      if (wasOnline && (draft.where === "private") === wantPrivate) {
+        await fdb.ref(base + "/" + draft.id).set(body);
+      } else {
+        await fdb.ref(base).push(body);
+        // Switching between public and private moves the activity, so remove it from where it was.
+        if (wasOnline) await fdb.ref((draft.where === "private" ? "private/" + uid : "activities") + "/" + draft.id).remove();
+      }
+      toast(wantPrivate ? "נשמר כפעילות פרטית" : "נשמר! הפעילות זמינה לכולם");
     } else throw new Error("local");
   } catch (e) {
     const id = draft.id && draft.where === "local" ? draft.id : "L" + Date.now().toString(36);
