@@ -567,13 +567,27 @@ function openGame(code, role) {
   }
   const offH = gref.child("host").on("value", s => { hostVal = s.val(); rebuild(); });
   const offP = gref.child("players").on("value", s => { playersVal = s.val() || {}; rebuild(); });
-  me.onDisconnect().remove();
+  // Everything this device has said about itself, so it can be written again after a dropped connection.
+  const last = {};
+  const stamp = () => Object.assign({}, last, { at: Date.now() }, role === "host" ? { uid } : {});
+  // The host's game stays put if its screen locks or the network blips; a player's entry is removed when they drop
+  // and written back as soon as they reconnect.
+  const connRef = fdb.ref(".info/connected");
+  const offC = connRef.on("value", s => {
+    if (s.val() !== true) return;
+    if (role !== "host") me.onDisconnect().remove();
+    if (Object.keys(last).length) me.update(stamp()).catch(() => {});
+  });
   return {
     peers: () => snapshot,
     onPeers: f => { cbs.push(f); return () => { cbs = cbs.filter(x => x !== f); }; },
-    presence: patch => { const p = Object.assign({}, patch, { at: Date.now() }); if (role === "host") p.uid = uid; return me.update(p); },
+    presence: patch => {
+      Object.keys(patch).forEach(k => { if (patch[k] === null) delete last[k]; else last[k] = patch[k]; });
+      const p = Object.assign({}, patch, { at: Date.now() }); if (role === "host") p.uid = uid;
+      return me.update(p);
+    },
     leave: async () => {
-      gref.child("host").off("value", offH); gref.child("players").off("value", offP); cbs = [];
+      gref.child("host").off("value", offH); gref.child("players").off("value", offP); connRef.off("value", offC); cbs = [];
       try { await me.onDisconnect().cancel(); await me.remove(); } catch (e) {}
     }
   };
@@ -971,7 +985,7 @@ function renderPlayer(force) {
     body.append(h("div", { class: "center" },
       avatarEl(prof.av, "wait-av"),
       h("p", { class: "verdict" }, P.hostSeen ? "המנחה התנתק…" : late ? "לא מצאנו משחק עם הקוד " + P.code : "מחפשים את המשחק…"),
-      h("p", { class: "note" }, P.hostSeen ? "מחכים שיחזור. אם המשחק נסגר, אפשר לחזור לדף הבית." : late ? "בדקו שהקוד נכון ושהמשחק פתוח על המסך הגדול. נמשיך לחפש ברקע." : "רק רגע."),
+      h("p", { class: "note" }, P.hostSeen ? "מחכים שיחזור. אם המשחק נסגר, אפשר לחזור לדף הבית." : late ? "בדקו שהקוד נכון, ושהמשחק על המסך הגדול נפתח מהאתר הזה (" + location.host + ") ולא מקישור אחר. נמשיך לחפש ברקע." : "רק רגע."),
       h("button", { class: "btn ghost", type: "button", onclick: leavePlayer }, "חזרה")));
     return;
   }
