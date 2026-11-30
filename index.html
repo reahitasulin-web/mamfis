@@ -70,6 +70,21 @@ button { cursor: pointer; }
 .music-btn[aria-pressed="true"] { color: var(--sun); border-color: var(--sun); }
 .music-btn[aria-pressed="true"] .slash { display: none; }
 .music-btn[aria-pressed="true"] svg { animation: bob 1s ease-in-out infinite; }
+.music-wrap { position: relative; display: flex; gap: 8px; flex-wrap: wrap; }
+.music-panel { position: absolute; top: calc(100% + 8px); left: 0; z-index: 40; width: min(340px, calc(100vw - 32px)); background: var(--deep); border: 2px solid var(--line); border-radius: 18px; padding: 16px; display: grid; gap: 12px; box-shadow: 0 14px 40px rgba(0,0,0,.45); }
+.music-panel h3 { font-size: 20px; }
+.music-panel .note { margin: 0; }
+.song-list { display: grid; gap: 8px; }
+.src-opt { display: flex; align-items: center; gap: 10px; background: var(--ink); border: 2px solid var(--line); border-radius: 12px; padding: 8px 12px; cursor: pointer; }
+.src-opt:has(input:checked) { border-color: var(--sun); }
+.src-opt:has(input:disabled) { opacity: .55; cursor: default; }
+.src-opt input { accent-color: var(--sun); width: 18px; height: 18px; flex: none; }
+.songs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 180px; overflow-y: auto; }
+.songs li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 8px; background: rgba(255,255,255,.04); }
+.songs li span { min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
+.vol { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+.vol input { flex: 1; accent-color: var(--sun); }
+label.btn { cursor: pointer; }
 
 /* buttons */
 .btn {
@@ -276,10 +291,22 @@ label.lbl { display: block; font-weight: 500; margin-bottom: 6px; }
       <span class="logo-mark" aria-hidden="true"><span></span><span></span></span>
       <span class="logo-word">ממפיס<em>?</em></span>
     </button>
-    <button class="music-btn" id="music-btn" type="button" aria-pressed="false">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="3" fill="currentColor"/><circle cx="17.5" cy="16" r="3" fill="currentColor"/><path class="slash" d="M3 3l18 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
-      <span id="music-label">מוזיקה</span>
-    </button>
+    <div class="music-wrap">
+      <button class="music-btn" id="music-btn" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="3" fill="currentColor"/><circle cx="17.5" cy="16" r="3" fill="currentColor"/><path class="slash" d="M3 3l18 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+        <span id="music-label">מוזיקה</span>
+      </button>
+      <button class="music-btn" id="music-more" type="button" aria-expanded="false" aria-controls="music-panel">בחירת שירים</button>
+      <div class="music-panel" id="music-panel" hidden>
+        <h3>מוזיקת רקע</h3>
+        <p class="note" id="now-playing"></p>
+        <div id="song-list" class="song-list"></div>
+        <label class="btn small" for="song-file">העלאת שירים מהמכשיר</label>
+        <input type="file" id="song-file" accept="audio/*" multiple hidden>
+        <label class="vol" for="music-vol">עוצמה <input type="range" id="music-vol" min="0" max="100" step="5"></label>
+        <p class="note">השירים נשמרים רק בדפדפן הזה ומתנגנים רק במכשיר הזה. לכל מכשיר יש כפתור מוזיקה משלו.</p>
+      </div>
+    </div>
   </header>
 
   <!-- HOME -->
@@ -1168,8 +1195,8 @@ function renderPlayer(force) {
 }
 function countPlayers() { return P ? P.R.peers().filter(p => p.presence && p.presence.role === "player").length : 0; }
 
-/* ---------- background music (generated live with Web Audio, no files) ---------- */
-const Music = (() => {
+/* ---------- default game tune (generated live with Web Audio, no files) ---------- */
+const Synth = (() => {
   const BPM = 126, E = 60 / BPM / 2; // one eighth note
   const R = -1;
   const MEL = [
@@ -1180,7 +1207,7 @@ const Music = (() => {
   ];
   const ROOTS = [48, 43, 45, 41, 48, 43, 45, 43];
   const BASS = [0, R, 12, R, 0, 0, 12, R];
-  let ctx = null, master = null, noise = null, timer = null, step = 0, nextT = 0, playing = false;
+  let ctx = null, master = null, noise = null, timer = null, step = 0, nextT = 0, playing = false, level = 0.55;
   const hz = m => 440 * Math.pow(2, (m - 69) / 12);
   function tone(type, m, t, dur, vol) {
     const o = ctx.createOscillator(), g = ctx.createGain();
@@ -1216,14 +1243,14 @@ const Music = (() => {
     try {
       if (!ctx) {
         const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return false;
-        ctx = new AC(); master = ctx.createGain(); master.gain.value = 0.55; master.connect(ctx.destination);
+        ctx = new AC(); master = ctx.createGain(); master.gain.value = level; master.connect(ctx.destination);
         noise = ctx.createBuffer(1, ctx.sampleRate * 0.1, ctx.sampleRate);
         const d = noise.getChannelData(0); for (let k = 0; k < d.length; k++) d[k] = Math.random() * 2 - 1;
       }
       ctx.resume();
       if (!playing) {
         clearInterval(timer);
-        master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setValueAtTime(0.55, ctx.currentTime);
+        master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setValueAtTime(level, ctx.currentTime);
         nextT = ctx.currentTime + 0.06; timer = setInterval(schedule, 25); playing = true;
       }
       return true;
@@ -1233,43 +1260,199 @@ const Music = (() => {
     clearInterval(timer); timer = null; playing = false;
     try { if (ctx) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setValueAtTime(0, ctx.currentTime); ctx.suspend(); } } catch (e) {}
   }
-  return { start, stop, get playing() { return playing; } };
+  function setLevel(v) { level = v; try { if (ctx && playing) master.gain.setValueAtTime(v, ctx.currentTime); } catch (e) {} }
+  return { start, stop, setLevel, get playing() { return playing; } };
 })();
+/* ---------- background music: the game tune or your own songs ---------- */
+// Uploaded songs are kept in this browser only (IndexedDB), never sent anywhere.
+const SongDB = (() => {
+  let dbp = null;
+  function open() {
+    if (!dbp) dbp = new Promise((res, rej) => {
+      const r = indexedDB.open("mamfis-music", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("songs", { keyPath: "id" });
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    return dbp;
+  }
+  function run(mode, fn) {
+    return open().then(db => new Promise((res, rej) => {
+      const tx = db.transaction("songs", mode);
+      const req = fn(tx.objectStore("songs"));
+      tx.oncomplete = () => res(req && req.result);
+      tx.onerror = () => rej(tx.error);
+    }));
+  }
+  return {
+    all: () => run("readonly", st => st.getAll()).then(a => (a || []).sort((x, y) => x.at - y.at)),
+    add: rec => run("readwrite", st => st.put(rec)),
+    del: id => run("readwrite", st => st.delete(id))
+  };
+})();
+
+const Songs = (() => {
+  let audio = null, list = [], i = 0, url = null, changed = () => {};
+  function loadCurrent() {
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(list[i].blob);
+    audio.src = url;
+  }
+  function next() {
+    if (!audio || !list.length) return;
+    i = (i + 1) % list.length; loadCurrent(); audio.play().catch(() => {}); changed();
+  }
+  return {
+    play(items, vol) {
+      this.stop();
+      if (!items.length) return Promise.reject(new Error("empty"));
+      list = items.slice(); i = 0;
+      audio = new Audio(); audio.volume = vol; audio.addEventListener("ended", next);
+      loadCurrent(); changed();
+      return audio.play();
+    },
+    stop() {
+      if (audio) { audio.pause(); audio.removeEventListener("ended", next); audio.removeAttribute("src"); try { audio.load(); } catch (e) {} audio = null; }
+      if (url) { URL.revokeObjectURL(url); url = null; }
+      changed();
+    },
+    setVolume(v) { if (audio) audio.volume = v; },
+    current() { return audio && list[i] ? list[i].name : ""; },
+    onChange(f) { changed = f; }
+  };
+})();
+
+let songs = [];
+let musicSrc = store("menapis-music-src") === "songs" ? "songs" : "default";
+let musicVol = (() => { const v = store("menapis-music-vol"); return typeof v === "number" && v >= 0 && v <= 100 ? v : 60; })();
 let musicWanted = store("menapis-music") !== false;
+let musicUnlocked = false;
+// Tabs of this site talk to each other, so only one of them plays at a time.
+const musicBus = ("BroadcastChannel" in window) ? new BroadcastChannel("mamfis-music") : null;
+
+const Music = {
+  playing: false,
+  start() {
+    this.silence();
+    const vol = musicVol / 100;
+    if (musicSrc === "songs" && songs.length) {
+      this.playing = true;
+      Songs.play(songs, vol).catch(() => { this.playing = false; syncMusicBtn(); });
+    } else {
+      Synth.setLevel(0.9 * vol);
+      this.playing = Synth.start() !== false;
+    }
+    if (this.playing && musicBus) musicBus.postMessage({ type: "playing" });
+    syncMusicBtn();
+  },
+  silence() { Synth.stop(); Songs.stop(); this.playing = false; },
+  stop() { this.silence(); syncMusicBtn(); }
+};
+
 function syncMusicBtn() {
   const b = $("#music-btn");
   b.setAttribute("aria-pressed", String(Music.playing));
   $("#music-label").textContent = Music.playing ? "מוזיקה: פועלת · לכיבוי" : "מוזיקה: כבויה · להפעלה";
   b.setAttribute("aria-label", Music.playing ? "המוזיקה פועלת. לחיצה מכבה אותה" : "המוזיקה כבויה. לחיצה מפעילה אותה");
+  if (!$("#music-panel").hidden) renderSongPanel();
 }
 $("#music-btn").addEventListener("click", (e) => {
   e.stopPropagation();
-  if (Music.playing) { Music.stop(); musicWanted = false; }
-  else { Music.start(); musicWanted = true; }
-  store("menapis-music", musicWanted); syncMusicBtn();
+  musicUnlocked = true;
+  if (Music.playing) {
+    musicWanted = false; Music.stop();
+    if (musicBus) musicBus.postMessage({ type: "off" });
+  } else {
+    musicWanted = true; Music.start();
+  }
+  store("menapis-music", musicWanted);
+});
+if (musicBus) musicBus.onmessage = (e) => {
+  const t = e.data && e.data.type;
+  if (t === "playing" && Music.playing) Music.stop();           // another tab took over
+  if (t === "off") { musicWanted = false; Music.stop(); }         // turned off somewhere else
+};
+window.addEventListener("storage", (e) => {
+  if (e.key === "menapis-music" && store("menapis-music") === false) { musicWanted = false; Music.stop(); }
 });
 // Only the tab you are looking at plays music.
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { if (Music.playing) Music.stop(); }
   else if (musicWanted && musicUnlocked && !Music.playing) Music.start();
-  syncMusicBtn();
 });
-// Turning music off (or on) in one tab of this site applies to its other open tabs in the same browser.
-window.addEventListener("storage", (e) => {
-  if (e.key !== "menapis-music") return;
-  musicWanted = store("menapis-music") !== false;
-  if (!musicWanted && Music.playing) Music.stop();
-  else if (musicWanted && musicUnlocked && !document.hidden && !Music.playing) Music.start();
-  syncMusicBtn();
+window.addEventListener("pagehide", () => Music.silence());
+
+/* songs panel */
+const musicPanel = $("#music-panel");
+function setPanel(open) {
+  musicPanel.hidden = !open;
+  $("#music-more").setAttribute("aria-expanded", String(open));
+  if (open) renderSongPanel();
+}
+$("#music-more").addEventListener("click", (e) => { e.stopPropagation(); setPanel(musicPanel.hidden); });
+document.addEventListener("click", (e) => { if (!musicPanel.hidden && !e.target.closest(".music-wrap")) setPanel(false); });
+function renderSongPanel() {
+  const list = clear($("#song-list"));
+  const opt = (val, label, disabled) => {
+    const id = "msrc-" + val;
+    const inp = h("input", { type: "radio", name: "msrc", id, value: val });
+    inp.checked = musicSrc === val; inp.disabled = !!disabled;
+    inp.addEventListener("change", () => { if (inp.checked) setSource(val); });
+    return h("label", { class: "src-opt", for: id }, inp, h("span", null, label));
+  };
+  list.append(
+    opt("default", "מנגינת המשחק"),
+    opt("songs", songs.length ? "השירים שלי, ברצף (" + songs.length + ")" : "השירים שלי (עוד לא הועלו)", !songs.length));
+  if (songs.length) list.append(h("ul", { class: "songs" }, songs.map(s =>
+    h("li", null, h("span", null, s.name), h("button", { class: "link-btn", type: "button", onclick: () => removeSong(s.id) }, "הסרה")))));
+  $("#now-playing").textContent = Music.playing
+    ? "מתנגן עכשיו: " + (musicSrc === "songs" && Songs.current() ? Songs.current() : "מנגינת המשחק")
+    : "המוזיקה כבויה";
+}
+Songs.onChange(() => { if (!musicPanel.hidden) renderSongPanel(); });
+function setSource(v) {
+  musicSrc = v; store("menapis-music-src", v);
+  if (Music.playing) Music.start();
+  if (!musicPanel.hidden) renderSongPanel();
+}
+async function loadSongs() {
+  try { songs = await SongDB.all(); } catch (e) { songs = []; }
+  if (!musicPanel.hidden) renderSongPanel();
+}
+async function removeSong(id) {
+  try { await SongDB.del(id); } catch (e) { toast("לא הצלחנו להסיר את השיר"); }
+  await loadSongs();
+  if (!songs.length && musicSrc === "songs") setSource("default");
+  else if (Music.playing && musicSrc === "songs") Music.start();
+}
+$("#song-file").addEventListener("change", async (e) => {
+  const files = [...e.target.files]; e.target.value = "";
+  let added = 0;
+  for (const f of files) {
+    if (!/^audio\//.test(f.type)) { toast(f.name + " הוא לא קובץ שמע"); continue; }
+    if (f.size > 40 * 1024 * 1024) { toast(f.name + " גדול מדי. אפשר עד 40MB לשיר."); continue; }
+    try {
+      await SongDB.add({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), name: clip(f.name.replace(/\.[^.]+$/, ""), 80) || "שיר", type: f.type, blob: f, at: Date.now() });
+      added++;
+    } catch (err) { toast("לא הצלחנו לשמור את השיר בדפדפן הזה"); }
+  }
+  await loadSongs();
+  if (added) { toast(added === 1 ? "השיר נוסף" : added + " שירים נוספו"); setSource("songs"); }
 });
+$("#music-vol").value = String(musicVol);
+$("#music-vol").addEventListener("input", (e) => {
+  musicVol = +e.target.value; store("menapis-music-vol", musicVol);
+  Synth.setLevel(0.9 * musicVol / 100); Songs.setVolume(musicVol / 100);
+});
+loadSongs();
+
 // Browsers only allow sound after the first tap, so start the music then.
-let musicUnlocked = false;
 function firstTouch(e) {
   musicUnlocked = true;
-  if (e && e.target && e.target.closest && e.target.closest("#music-btn")) return;
+  if (e && e.target && e.target.closest && e.target.closest(".music-wrap")) return;
   document.removeEventListener("pointerdown", firstTouch, true);
   document.removeEventListener("keydown", firstTouch, true);
-  if (musicWanted && !Music.playing && !document.hidden) { Music.start(); syncMusicBtn(); }
+  if (musicWanted && !Music.playing && !document.hidden) Music.start();
 }
 document.addEventListener("pointerdown", firstTouch, true);
 document.addEventListener("keydown", firstTouch, true);
